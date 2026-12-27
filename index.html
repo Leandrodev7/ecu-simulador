@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="description" content="Simulador de motor e ECU em WebAssembly. Dados simulados, sem hardware." />
+  <title>ECU Simulator</title>
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></div>
+      <div>
+        <h1>ECU Simulator</h1>
+        <p class="subtitle">Simulação de motor · firmware C compilado em WebAssembly</p>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <span class="badge badge-warn">DADOS SIMULADOS · SEM HARDWARE</span>
+      <span id="wasm_status" class="badge badge-mut">WASM: carregando…</span>
+      <span class="clock" id="sim_clock">t = 0.000 s</span>
+    </div>
+  </header>
+
+  <div id="fatal" class="fatal" hidden></div>
+
+  <main class="container">
+    <section class="status-grid" aria-label="Estado da ECU">
+      <article class="stat stat-rpm">
+        <div class="stat-label">Rotação do motor</div>
+        <div class="stat-value"><span id="rpm">0</span><small>RPM</small></div>
+        <div class="stat-foot">Alvo: <span id="rpm_target">3000</span> RPM · <span id="run_state">—</span></div>
+      </article>
+      <article class="stat" id="card_ckp">
+        <div class="stat-label">Sincronismo CKP 60-2</div>
+        <div class="stat-state"><span class="dot" id="dot_ckp"></span><span id="ckp_state">—</span></div>
+        <div class="stat-foot">Erros: <span id="ckp_errors">0</span> · Timeouts: <span id="ckp_timeouts">0</span></div>
+      </article>
+      <article class="stat" id="card_cmp">
+        <div class="stat-label">Fase CMP (sintética de bancada)</div>
+        <div class="stat-state"><span class="dot" id="dot_cmp"></span><span id="cmp_state">—</span></div>
+        <div class="stat-foot">Erros de fase: <span id="cmp_errors">0</span></div>
+      </article>
+      <article class="stat" id="card_sync">
+        <div class="stat-label">Estado de sincronismo / falha</div>
+        <div class="stat-state"><span class="dot" id="dot_sync"></span><span id="sync_str">—</span></div>
+        <div class="stat-foot">Falha ativa: <strong id="fault">NONE</strong></div>
+      </article>
+    </section>
+
+    <div class="workspace">
+      <section class="panel">
+        <div class="panel-head">
+          <h2>Sinais e posição angular</h2>
+          <span class="tag">gerado pelo C / WASM</span>
+        </div>
+
+        <div class="scope-wrap">
+          <div class="scope-legend">
+            <span><i class="swatch ckp"></i> CKP · roda 60-2 (58 dentes + gap)</span>
+            <span><i class="swatch cmp"></i> CMP · 1 pulso/360° (sintético)</span>
+            <span><i class="swatch coil"></i> BOBINA · liga para cargar (EcuRuntime/HAL)</span>
+            <span><i class="swatch spark"></i> FAÍSCA · ao desligar</span>
+          </div>
+          <canvas id="scope" aria-label="Forma de onda CKP, CMP, bobina e faísca"></canvas>
+        </div>
+
+        <div class="coil-bar" id="coil_card">
+          <div class="coil-lamp" id="coil_lamp" aria-hidden="true"></div>
+          <div class="coil-main">
+            <strong id="coil_state">—</strong>
+            <span id="coil_cyl">Bobina: —</span>
+          </div>
+          <div class="coil-extra">
+            <span>Faíscas soltas: <b id="spark_releases">0</b></span>
+            <span>Último dwell: <b id="last_dwell">—</b></span>
+          </div>
+        </div>
+
+        <div class="gauge-row">
+          <div class="gauge-wrap">
+            <canvas id="angle" aria-label="Ângulo do virabrequim de 0 a 720 graus"></canvas>
+          </div>
+          <div class="metrics">
+            <div class="metric">
+              <span>Ângulo do virabrequim</span>
+              <strong id="crank_angle">—</strong>
+            </div>
+            <div class="metric">
+              <span>Avanço de ignição</span>
+              <strong id="advance">—</strong>
+            </div>
+            <div class="metric">
+              <span>Dwell</span>
+              <strong id="dwell">—</strong>
+            </div>
+            <div class="metric">
+              <span>Disparos / perdidos</span>
+              <strong id="fired">0 / 0</strong>
+            </div>
+            <div class="metric">
+              <span>Combustível (cálculo)</span>
+              <strong id="fuel">—</strong>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>Controles</h2>
+          <span class="tag">comandos → C / WASM</span>
+        </div>
+
+        <div class="btn-row primary">
+          <button id="btn_start" class="btn btn-go" type="button">Partir motor</button>
+          <button id="btn_pause" class="btn" type="button">Pausar</button>
+          <button id="btn_stop" class="btn" type="button">Parar motor</button>
+          <button id="btn_reset" class="btn" type="button">Reiniciar</button>
+        </div>
+
+        <label class="control">
+          <span>RPM alvo <strong id="rpm_target_label">3000</strong></span>
+          <input id="rpm_slider" type="range" min="200" max="8000" step="100" value="3000" />
+        </label>
+        <div class="btn-row compact">
+          <button id="btn_decel" class="btn btn-sm" type="button">−500 RPM</button>
+          <button id="btn_accel" class="btn btn-sm" type="button">+500 RPM</button>
+        </div>
+
+        <div class="slider-pair">
+          <label class="control">
+            <span>MAP <strong id="map_label">40 kPa</strong></span>
+            <input id="map_slider" type="range" min="20" max="100" step="1" value="40" />
+          </label>
+          <label class="control">
+            <span>IAT <strong id="iat_label">30 °C</strong></span>
+            <input id="iat_slider" type="range" min="0" max="100" step="1" value="30" />
+          </label>
+        </div>
+
+        <h3 class="section-title">Injeção de falhas</h3>
+        <div class="fault-grid">
+          <button class="btn btn-fault" data-cmd="5" data-flag="fault_ckp_drop" type="button">CKP: perda de sinal</button>
+          <button class="btn btn-fault" data-cmd="6" data-flag="fault_ckp_noise" type="button">CKP: pulsos espúrios</button>
+          <button class="btn btn-fault" data-cmd="7" data-flag="fault_cmp_drop" type="button">CMP: perda de pulso</button>
+          <button class="btn btn-fault" data-cmd="8" data-flag="fault_cmp_noise" type="button">CMP: pulso extra</button>
+          <button class="btn btn-fault" data-cmd="9" data-flag="fault_cmp_phase" type="button">CMP: fase fora da janela</button>
+          <button id="btn_clear" class="btn btn-clear" type="button">Limpar todas as falhas</button>
+        </div>
+
+        <h3 class="section-title">Permissões lógicas da ECU</h3>
+        <div class="perm-row">
+          <span class="perm" id="perm_fuel">Combustível <b>—</b></span>
+          <span class="perm" id="perm_spark">Ignição <b>—</b></span>
+          <span class="perm" id="perm_seq">Sequencial <b>—</b></span>
+        </div>
+
+        <h3 class="section-title">Contadores</h3>
+        <dl class="counters">
+          <div><dt>Hold de recuperação</dt><dd id="hold">—</dd></div>
+          <div><dt>Timeout CKP</dt><dd id="guard_timeout">—</dd></div>
+          <div><dt>Bordas CKP / CMP</dt><dd id="edges">0 / 0</dd></div>
+          <div><dt>Estado do dwell</dt><dd id="dwell_state">—</dd></div>
+        </dl>
+      </section>
+    </div>
+
+    <section class="panel" id="scenarios_panel">
+      <div class="panel-head">
+        <h2>Cenários reproduzíveis (8)</h2>
+        <button id="btn_all_scenarios" class="btn btn-sm btn-go" type="button">Executar todos</button>
+      </div>
+      <p class="hint">Cada cenário roda em um <code>SimEngine</code> isolado dentro do WebAssembly, com tempo simulado fixo e critérios avaliados pelo firmware C.</p>
+      <div id="scenario_list" class="scenario-list"></div>
+      <div id="scenario_result" class="scenario-result" aria-live="polite">Selecione um cenário para ver os critérios avaliados pelo C.</div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>Registro de eventos</h2>
+        <span class="tag">mensagens produzidas pelo C</span>
+      </div>
+      <ul id="event_log" class="event-log"></ul>
+    </section>
+
+    <footer class="footer">
+      <strong>Aviso de segurança:</strong> todos os sinais, estados e permissões são <strong>SIMULADOS / FLAGS LÓGICAS</strong>.
+      A geometria CMP (1 pulso/360°, dentes 20..40) e o PMS C1 = 0° são premissas sintéticas de bancada, não especificação de motor real.
+      Não há driver de placa, pino de MCU ou acionamento físico de bobina/injetor: a carga e a soltura da faísca são comandos lógicos registrados pelo backend de bancada. <strong>Não instalar em veículo.</strong>
+    </footer>
+  </main>
+
+  <script src="wasm/ecu_wasm_data.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
